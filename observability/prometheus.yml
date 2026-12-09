@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 5s          # Tight interval: rate limiting behaviour changes on a per-second scale.
+
+scrape_configs:
+  - job_name: rate-limiter
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["rate-limiter:8080"]

@@ -1,0 +1,41 @@
+# One command to bring up the limiter, Redis, and the observability stack.
+#   docker compose up --build
+services:
+  redis:
+    image: redis:7.4-alpine
+    ports: ["6379:6379"]
+    # appendonly is OFF on purpose: rate limit state is ephemeral by nature. Losing it
+    # on restart costs at most one window of over-admission, which is far cheaper than
+    # paying fsync latency on every request in the hot path.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  rate-limiter:
+    build: .
+    ports: ["8080:8080"]
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports: ["9090:9090"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on: [rate-limiter]
+
+  grafana:
+    image: grafana/grafana:latest
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    depends_on: [prometheus]
