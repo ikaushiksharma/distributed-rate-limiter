@@ -1,0 +1,83 @@
+spring:
+  application:
+    name: distributed-rate-limiter
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 250ms          # Tight: the limiter is on the hot path. A slow limiter is a slow API.
+      connect-timeout: 500ms
+      lettuce:
+        pool:
+          enabled: true
+          max-active: 64      # Bounded so a Redis stall cannot exhaust the app's threads.
+          max-idle: 16
+          min-idle: 4
+          max-wait: 100ms     # Fail fast into the circuit breaker rather than queueing.
+
+server:
+  port: ${SERVER_PORT:8080}
+  tomcat:
+    threads:
+      max: 200
+
+ratelimit:
+  # X-Forwarded-For is caller-controlled. Only enable behind a proxy that overwrites it.
+  trust-proxy-headers: false
+
+  default-rule:
+    algorithm: TOKEN_BUCKET
+    limit: 100
+    window: 1m
+    fail-open: true
+
+  routes:
+    # Cheap, cacheable, public: generous burst, and stay available if Redis dies.
+    - name: search
+      pattern: /api/search
+      method: GET
+      algorithm: TOKEN_BUCKET
+      limit: 60
+      window: 1m
+      fail-open: true
+
+    # Writes are expensive and non-idempotent downstream: no burst allowance.
+    - name: orders_write
+      pattern: /api/orders
+      method: POST
+      algorithm: SLIDING_WINDOW
+      limit: 20
+      window: 1m
+      fail-open: false
+
+    # Abuse-sensitive: strict, exact, and fail CLOSED. If we cannot count, we do not allow.
+    - name: password_reset
+      pattern: /api/auth/reset-password
+      method: POST
+      algorithm: SLIDING_WINDOW
+      limit: 3
+      window: 15m
+      fail-open: false
+
+  tenant-overrides:
+    enterprise-acme:
+      algorithm: TOKEN_BUCKET
+      limit: 10000
+      window: 1m
+      fail-open: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+logging:
+  level:
+    com.portfolio.ratelimiter: INFO
