@@ -28,8 +28,18 @@ class IdentityResolverTest {
         var identity = new IdentityResolver(false).resolve(req);
 
         assertThat(identity.type()).isEqualTo(IdentityResolver.IdentityType.TENANT);
-        assertThat(identity.key()).isEqualTo("acme");
+        assertThat(identity.key()).isEqualTo("tenant:acme");
         assertThat(identity.tenantId()).isEqualTo("acme");
+    }
+
+    @Test
+    @DisplayName("a tenant header cannot be crafted to land in an anonymous client's bucket")
+    void tenantCannotImpersonateAnIpBucket() {
+        var resolver = new IdentityResolver(false);
+        var attacker = request();
+        attacker.addHeader("X-Tenant-Id", "ip:10.0.0.1");
+
+        assertThat(resolver.resolve(attacker).key()).isNotEqualTo(resolver.resolve(request()).key());
     }
 
     @Test

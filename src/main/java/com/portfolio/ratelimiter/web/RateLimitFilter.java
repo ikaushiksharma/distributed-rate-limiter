@@ -66,8 +66,20 @@ public class RateLimitFilter extends OncePerRequestFilter {
      */
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        String path = routedPath(request);
         return excludedPaths.stream().anyMatch(p -> matcher.match(p, path));
+    }
+
+    /**
+     * The path as the container decoded and normalised it, which is the one Spring MVC routes on.
+     *
+     * <p>{@code getRequestURI()} is the raw text the client sent. Matching on that lets a caller
+     * pick a weaker rule: {@code /api/auth/reset%2Dpassword} and
+     * {@code /api/auth/reset-password;x=1} miss the strict policy, yet reach the same endpoint.
+     */
+    private static String routedPath(HttpServletRequest request) {
+        String pathInfo = request.getPathInfo();
+        return pathInfo == null ? request.getServletPath() : request.getServletPath() + pathInfo;
     }
 
     @Override
@@ -75,7 +87,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
 
         var identity = identityResolver.resolve(request);
-        var policy = policyResolver.resolve(identity.tenantId(), request.getMethod(), request.getRequestURI());
+        var policy = policyResolver.resolve(identity.tenantId(), request.getMethod(), routedPath(request));
 
         long started = System.nanoTime();
         RateLimitDecision decision = rateLimiter.tryAcquire(RateLimitRequest.of(identity.key(), policy));

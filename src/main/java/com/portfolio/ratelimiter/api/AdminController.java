@@ -3,7 +3,9 @@ package com.portfolio.ratelimiter.api;
 import com.portfolio.ratelimiter.policy.PolicyProperties;
 import com.portfolio.ratelimiter.policy.PolicyResolver;
 import com.portfolio.ratelimiter.policy.RateLimitPolicy;
+import jakarta.validation.Valid;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -11,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Operational surface for the limiter itself.
@@ -42,14 +45,22 @@ public class AdminController {
 
     /** Hot-reload a tenant override. The resolver swaps its immutable snapshot atomically. */
     @PostMapping("/tenant-override")
-    public ResponseEntity<Map<String, Object>> upsertTenantOverride(
+    public synchronized ResponseEntity<Map<String, Object>> upsertTenantOverride(
             @RequestParam String tenantId,
-            @RequestBody PolicyProperties.Rule rule) {
+            @Valid @RequestBody PolicyProperties.Rule rule) {
+        // Build the policy first. Storing a rule that cannot become one would make this and every
+        // later reload fail.
+        RateLimitPolicy policy;
+        try {
+            policy = rule.toPolicy("tenant_" + tenantId);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        }
         properties.getTenantOverrides().put(tenantId, rule);
         resolver.reload(properties);
         return ResponseEntity.ok(Map.of(
                 "tenantId", tenantId,
-                "applied", rule.toPolicy("tenant_" + tenantId)));
+                "applied", policy));
     }
 
     @GetMapping

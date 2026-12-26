@@ -2,9 +2,12 @@ package com.portfolio.ratelimiter.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.net.URI;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
@@ -80,6 +83,37 @@ class RateLimitFilterIntegrationTest extends RedisTestBase {
                 .contains("\"status\":429")
                 .contains("Too Many Requests")
                 .contains("retryAfterSeconds");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/api/auth/reset%2Dpassword",
+            "/api/auth/reset-password;x=1"})
+    @DisplayName("rewriting the URL cannot dodge the strict policy of the endpoint it reaches")
+    void rawPathTricksCannotBypassPolicy(String rawPath) {
+        var tenant = asTenant("tenant-" + UUID.randomUUID());
+
+        var response = rest.exchange(URI.create(url(rawPath)), HttpMethod.POST, tenant, String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getFirst("X-RateLimit-Limit")).isEqualTo("3");
+    }
+
+    @Test
+    @DisplayName("an invalid tenant override is refused and does not break later updates")
+    void invalidOverrideDoesNotPoisonConfiguration() {
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        for (String bad : new String[] {"{\"limit\":0}", "{\"limit\":5,\"window\":\"PT0S\"}"}) {
+            var refused = rest.postForEntity(url("/admin/policies/tenant-override?tenantId=bad"),
+                    new HttpEntity<>(bad, headers), String.class);
+            assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+
+        var accepted = rest.postForEntity(url("/admin/policies/tenant-override?tenantId=good"),
+                new HttpEntity<>("{\"limit\":5}", headers), String.class);
+        assertThat(accepted.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
     @Test

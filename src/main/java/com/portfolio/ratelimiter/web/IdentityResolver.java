@@ -35,7 +35,9 @@ public class IdentityResolver {
     public Identity resolve(HttpServletRequest request) {
         String tenant = request.getHeader(TENANT_HEADER);
         if (tenant != null && !tenant.isBlank()) {
-            return new Identity(tenant.trim(), tenant.trim(), IdentityType.TENANT);
+            // Prefixed like the other kinds: otherwise a tenant header of "ip:10.0.0.1" would share,
+            // and could drain, the bucket of the anonymous client at that address.
+            return new Identity("tenant:" + tenant.trim(), tenant.trim(), IdentityType.TENANT);
         }
 
         String apiKey = request.getHeader(API_KEY_HEADER);
