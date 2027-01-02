@@ -197,7 +197,8 @@ microsecond-cost fallback.
 | `AtomicReference<Snapshot>` for policies | `synchronized` lookup | Lock-free reads on the hottest path; reload swaps one reference atomically |
 | Metrics tagged by policy, never tenant | tag by tenant | Per-tenant tags create one time series per customer and eventually kill the metrics backend |
 | `OncePerRequestFilter` | raw `Filter` | Prevents double-charging on `FORWARD`/`ERROR` dispatches |
-| API key SHA-256 hashed | raw key as bucket key | Secrets must not reach Redis, logs, or heap dumps |
+| API keys stored as SHA-256, unknown ones limited by IP | any key gets its own bucket | Secrets stay out of config and Redis, and a made-up key per request is no way around the limit |
+| `X-Tenant-Id` untrusted by default | always trust | The header is caller-controlled; trusting it lets anyone claim the highest plan |
 | `X-Forwarded-For` untrusted by default | always trust | The header is caller-controlled; trusting it lets an attacker mint a fresh identity per request |
 
 ## 8. Scaling path

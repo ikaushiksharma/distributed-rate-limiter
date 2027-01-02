@@ -3,6 +3,8 @@
  *
  *   k6 run loadtest/rate-limiter-load.js
  *
+ * Start the limiter with TRUST_TENANT_HEADER=true, or all tenants count as one IP address.
+ *
  * Two things are being measured, and they are different questions:
  *
  *   1. THROUGHPUT/LATENCY OVERHEAD -- what does adding the limiter cost a request that is

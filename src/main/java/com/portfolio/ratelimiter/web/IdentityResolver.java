@@ -1,21 +1,24 @@
 package com.portfolio.ratelimiter.web;
 
+import com.portfolio.ratelimiter.policy.PolicyProperties;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
  * Decides <em>who</em> is being limited.
  *
- * <p>Order matters and is a security consideration, not just a preference:
+ * <p>Every header is written by the caller, so none of them proves anything by itself. A client that
+ * is believed without proof can pick a tenant with a higher limit, or a new identity per request and
+ * never be limited at all. So:
  * <ol>
- *   <li>Authenticated tenant/API key — the strongest identity, cannot be spoofed once validated.
- *   <li>Client IP — the fallback for anonymous traffic.
+ *   <li>{@code X-Tenant-Id} counts only with {@code trust-tenant-header}, for a deployment behind a
+ *       gateway that authenticates the caller and overwrites the header.
+ *   <li>{@code X-API-Key} counts only when its hash is listed in {@code api-keys}.
+ *   <li>Everyone else is limited by client IP. {@code X-Forwarded-For} is used for that only with
+ *       {@code trust-proxy-headers}, behind a proxy that overwrites it.
  * </ol>
- *
- * <p>{@code X-Forwarded-For} is only trusted when the deployment sits behind a proxy that
- * overwrites it, because the header is caller-controlled and trivially forged. An attacker who can
- * set it at will can mint a fresh identity per request and bypass IP limiting entirely. The
- * {@code trustProxyHeaders} flag makes that trust boundary explicit and off by default.
  */
 @Component
 public class IdentityResolver {
@@ -25,25 +28,28 @@ public class IdentityResolver {
     private static final String FORWARDED_FOR = "X-Forwarded-For";
 
     private final boolean trustProxyHeaders;
+    private final boolean trustTenantHeader;
+    private final Map<String, String> tenantsByKeyHash;
 
     public IdentityResolver(
-            @org.springframework.beans.factory.annotation.Value("${ratelimit.trust-proxy-headers:false}")
-            boolean trustProxyHeaders) {
+            @Value("${ratelimit.trust-proxy-headers:false}") boolean trustProxyHeaders,
+            @Value("${ratelimit.trust-tenant-header:false}") boolean trustTenantHeader,
+            PolicyProperties properties) {
         this.trustProxyHeaders = trustProxyHeaders;
+        this.trustTenantHeader = trustTenantHeader;
+        this.tenantsByKeyHash = Map.copyOf(properties.getApiKeys());
     }
 
     public Identity resolve(HttpServletRequest request) {
-        String tenant = request.getHeader(TENANT_HEADER);
+        String tenant = trustTenantHeader ? request.getHeader(TENANT_HEADER) : null;
+        if (tenant == null || tenant.isBlank()) {
+            String apiKey = request.getHeader(API_KEY_HEADER);
+            tenant = apiKey == null ? null : tenantsByKeyHash.get(sha256(apiKey));
+        }
         if (tenant != null && !tenant.isBlank()) {
-            // Prefixed like the other kinds: otherwise a tenant header of "ip:10.0.0.1" would share,
+            // Prefixed like the other kind: otherwise a tenant called "ip:10.0.0.1" would share,
             // and could drain, the bucket of the anonymous client at that address.
             return new Identity("tenant:" + tenant.trim(), tenant.trim(), IdentityType.TENANT);
-        }
-
-        String apiKey = request.getHeader(API_KEY_HEADER);
-        if (apiKey != null && !apiKey.isBlank()) {
-            // Hash the key so it never reaches Redis, logs, or a heap dump in plaintext.
-            return new Identity("key:" + sha256Short(apiKey), null, IdentityType.API_KEY);
         }
 
         return new Identity("ip:" + clientIp(request), null, IdentityType.IP);
@@ -60,17 +66,17 @@ public class IdentityResolver {
         return request.getRemoteAddr();
     }
 
-    private static String sha256Short(String value) {
+    private static String sha256(String value) {
         try {
             var digest = java.security.MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return java.util.HexFormat.of().formatHex(hash).substring(0, 16);
+            return java.util.HexFormat.of().formatHex(hash);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
 
-    public enum IdentityType { TENANT, API_KEY, IP }
+    public enum IdentityType { TENANT, IP }
 
     /**
      * @param key      the value used to build the Redis bucket key

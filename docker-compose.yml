@@ -20,6 +20,7 @@ services:
     environment:
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      TRUST_TENANT_HEADER: ${TRUST_TENANT_HEADER:-false}
     depends_on:
       redis:
         condition: service_healthy

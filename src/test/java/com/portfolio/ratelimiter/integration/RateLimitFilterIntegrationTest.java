@@ -25,7 +25,8 @@ import org.springframework.http.MediaType;
  * {@code Retry-After} header, the {@code X-RateLimit-*} headers, and the shape of the error body.
  * The unit tests prove the algorithm is right; these prove the algorithm is correctly <em>exposed</em>.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "ratelimit.trust-tenant-header=true")   // these tests play the gateway
 class RateLimitFilterIntegrationTest extends RedisTestBase {
 
     @Autowired

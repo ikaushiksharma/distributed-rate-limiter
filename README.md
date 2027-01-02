@@ -4,7 +4,7 @@ A production-shaped API rate limiting gateway built on Spring Boot 3.5 and Java 
 **atomic Lua scripts in Redis** so the limit holds globally across every instance of a horizontally
 scaled service.
 
-**46 tests, all passing**, including exact-count concurrency proofs against a real Redis via
+**51 tests, all passing**, including exact-count concurrency proofs against a real Redis via
 Testcontainers.
 
 ---
@@ -76,8 +76,8 @@ microsecond-cost fallback, and each policy declares whether it fails **open** (s
 - **Circuit breaker** (Resilience4j) so an unhealthy Redis fails fast instead of exhausting threads
 - **Standards-compliant responses** — `429`, `Retry-After` (RFC 9110), `X-RateLimit-*`,
   RFC 9457 problem+json body
-- **Identity resolution** — tenant → API key (SHA-256 hashed) → IP, with `X-Forwarded-For`
-  untrusted by default
+- **Identity resolution** — tenant, from a known API key or a trusted gateway, else IP. No header is
+  trusted by default
 - **Observability** — Micrometer/Prometheus with deliberately bounded tag cardinality
 - **Multi-permit requests** — an expensive endpoint can cost more than one token, atomically
 
@@ -90,12 +90,12 @@ microsecond-cost fallback, and each policy declares whether it fails **open** (s
 docker compose up --build
 
 # Allowed
-curl -i -H 'X-Tenant-Id: acme' localhost:8080/api/search
+curl -i localhost:8080/api/search
 
 # Trip the strict policy (3 per 15 min) — the 4th returns 429
 for i in $(seq 1 4); do
   curl -s -o /dev/null -w '%{http_code} ' \
-    -X POST -H 'X-Tenant-Id: acme' localhost:8080/api/auth/reset-password
+    -X POST localhost:8080/api/auth/reset-password
 done
 # → 200 200 200 429
 
@@ -106,7 +106,7 @@ curl 'localhost:8080/admin/policies/resolve?method=POST&path=/api/auth/reset-pas
 ### Tests
 
 ```bash
-mvn test        # 46 tests; Testcontainers starts a real Redis automatically
+mvn test        # 51 tests; Testcontainers starts a real Redis automatically
 ```
 
 Requires a running Docker daemon. Works with Docker Desktop, Colima, Rancher, or Podman.
@@ -123,6 +123,10 @@ Requires a running Docker daemon. Works with Docker Desktop, Colima, Rancher, or
 ```yaml
 ratelimit:
   trust-proxy-headers: false      # XFF is caller-controlled — only enable behind a trusted proxy
+  trust-tenant-header: false      # so is X-Tenant-Id — only behind a gateway that sets it itself
+
+  api-keys:                       # sha256 of each key → its tenant; unknown keys are limited by IP
+    "<sha256>": enterprise-acme
 
   default-rule:                   # catch-all: the gateway is never accidentally unlimited
     algorithm: TOKEN_BUCKET
@@ -195,7 +199,7 @@ ratelimit:
 | Layer | What it proves |
 |---|---|
 | `PolicyResolverTest` (8) | precedence and ordering — pure logic, no Spring, no I/O |
-| `IdentityResolverTest` (7) | security boundary: hashing, spoofing resistance, precedence |
+| `IdentityResolverTest` (9) | security boundary: hashing, spoofing resistance, precedence |
 | `ResilientRateLimiterTest` (6) | incident behaviour — breaker opens, short-circuits, recovers |
 | `TokenBucketAlgorithmTest` (8) | refill maths, capacity clamping, backwards clock safety |
 | `SlidingWindowAlgorithmTest` (6) | boundary resistance, individual expiry, atomic multi-permit |

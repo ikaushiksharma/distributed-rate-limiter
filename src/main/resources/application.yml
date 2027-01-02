@@ -25,6 +25,15 @@ ratelimit:
   # X-Forwarded-For is caller-controlled. Only enable behind a proxy that overwrites it.
   trust-proxy-headers: false
 
+  # X-Tenant-Id is caller-controlled too. Only enable behind a gateway that authenticates the
+  # caller and overwrites it, or anyone can claim the limits of any tenant.
+  trust-tenant-header: ${TRUST_TENANT_HEADER:false}
+
+  # Known API keys, as "<sha256 of the key>": tenant. Get the hash with:
+  #   printf %s "$KEY" | shasum -a 256
+  # A key that is not listed here is limited by IP.
+  api-keys: {}
+
   default-rule:
     algorithm: TOKEN_BUCKET
     limit: 100

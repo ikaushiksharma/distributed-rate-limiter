@@ -2,6 +2,8 @@ package com.portfolio.ratelimiter.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.portfolio.ratelimiter.policy.PolicyProperties;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -18,24 +20,43 @@ class IdentityResolverTest {
         return req;
     }
 
-    @Test
-    @DisplayName("an authenticated tenant outranks an API key and the IP")
-    void tenantHeaderWins() {
-        var req = request();
-        req.addHeader("X-Tenant-Id", "acme");
-        req.addHeader("X-API-Key", "secret-key");
-
-        var identity = new IdentityResolver(false).resolve(req);
-
-        assertThat(identity.type()).isEqualTo(IdentityResolver.IdentityType.TENANT);
-        assertThat(identity.key()).isEqualTo("tenant:acme");
-        assertThat(identity.tenantId()).isEqualTo("acme");
+    private static IdentityResolver resolver(boolean trustProxyHeaders, boolean trustTenantHeader) {
+        var properties = new PolicyProperties();
+        // SHA-256 of "acme-key"
+        properties.setApiKeys(Map.of("afacab3575137afa4e00d9cbcafcb14c9ae25f779d964eb0ea5b2c4eb5dfd163", "acme"));
+        return new IdentityResolver(trustProxyHeaders, trustTenantHeader, properties);
     }
 
     @Test
-    @DisplayName("a tenant header cannot be crafted to land in an anonymous client's bucket")
+    @DisplayName("X-Tenant-Id is IGNORED by default — otherwise anyone could claim the biggest plan")
+    void ignoresTenantHeaderByDefault() {
+        var req = request();
+        req.addHeader("X-Tenant-Id", "enterprise-acme");
+
+        var identity = resolver(false, false).resolve(req);
+
+        assertThat(identity.key()).isEqualTo("ip:10.0.0.1");
+        assertThat(identity.tenantId()).as("no tenant, so no tenant override").isNull();
+    }
+
+    @Test
+    @DisplayName("X-Tenant-Id is used when a gateway is trusted to set it")
+    void usesTenantHeaderWhenTrusted() {
+        var req = request();
+        req.addHeader("X-Tenant-Id", "beta");
+        req.addHeader("X-API-Key", "acme-key");
+
+        var identity = resolver(false, true).resolve(req);
+
+        assertThat(identity.type()).isEqualTo(IdentityResolver.IdentityType.TENANT);
+        assertThat(identity.key()).isEqualTo("tenant:beta");
+        assertThat(identity.tenantId()).isEqualTo("beta");
+    }
+
+    @Test
+    @DisplayName("a tenant name cannot be crafted to land in an anonymous client's bucket")
     void tenantCannotImpersonateAnIpBucket() {
-        var resolver = new IdentityResolver(false);
+        var resolver = resolver(false, true);
         var attacker = request();
         attacker.addHeader("X-Tenant-Id", "ip:10.0.0.1");
 
@@ -43,37 +64,33 @@ class IdentityResolverTest {
     }
 
     @Test
-    @DisplayName("the API key is hashed, never stored or transmitted in plaintext")
-    void apiKeyIsHashed() {
+    @DisplayName("a known API key identifies its tenant, and the key itself goes nowhere")
+    void knownApiKeyResolvesToTenant() {
         var req = request();
-        req.addHeader("X-API-Key", "super-secret-value");
+        req.addHeader("X-API-Key", "acme-key");
 
-        var identity = new IdentityResolver(false).resolve(req);
+        var identity = resolver(false, false).resolve(req);
 
-        assertThat(identity.type()).isEqualTo(IdentityResolver.IdentityType.API_KEY);
-        assertThat(identity.key())
-                .as("the raw key must never reach Redis or logs")
-                .doesNotContain("super-secret-value")
-                .startsWith("key:");
+        assertThat(identity.tenantId()).isEqualTo("acme");
+        assertThat(identity.key()).isEqualTo("tenant:acme");
     }
 
     @Test
-    @DisplayName("hashing is stable, so the same key always maps to the same bucket")
-    void apiKeyHashIsDeterministic() {
-        var resolver = new IdentityResolver(false);
+    @DisplayName("an unknown API key is limited by IP — a made-up key per request buys nothing")
+    void unknownApiKeyFallsBackToIp() {
+        var resolver = resolver(false, false);
 
-        var first = request();
-        first.addHeader("X-API-Key", "k1");
-        var second = request();
-        second.addHeader("X-API-Key", "k1");
-
-        assertThat(resolver.resolve(first).key()).isEqualTo(resolver.resolve(second).key());
+        for (String key : new String[] {"made-up-1", "made-up-2", ""}) {
+            var req = request();
+            req.addHeader("X-API-Key", key);
+            assertThat(resolver.resolve(req).key()).isEqualTo("ip:10.0.0.1");
+        }
     }
 
     @Test
     @DisplayName("anonymous traffic falls back to the socket address")
     void fallsBackToRemoteAddress() {
-        var identity = new IdentityResolver(false).resolve(request());
+        var identity = resolver(false, false).resolve(request());
 
         assertThat(identity.type()).isEqualTo(IdentityResolver.IdentityType.IP);
         assertThat(identity.key()).isEqualTo("ip:10.0.0.1");
@@ -85,7 +102,7 @@ class IdentityResolverTest {
         var req = request();
         req.addHeader("X-Forwarded-For", "1.2.3.4");
 
-        var identity = new IdentityResolver(false).resolve(req);
+        var identity = resolver(false, false).resolve(req);
 
         assertThat(identity.key())
                 .as("an attacker forging XFF could otherwise mint a new identity per request")
@@ -98,7 +115,7 @@ class IdentityResolverTest {
         var req = request();
         req.addHeader("X-Forwarded-For", "1.2.3.4, 10.0.0.5, 10.0.0.6");
 
-        var identity = new IdentityResolver(true).resolve(req);
+        var identity = resolver(true, false).resolve(req);
 
         assertThat(identity.key())
                 .as("left-most entry is the original client; the rest are proxy hops")
@@ -111,7 +128,7 @@ class IdentityResolverTest {
         var req = request();
         req.addHeader("X-Tenant-Id", "   ");
 
-        var identity = new IdentityResolver(false).resolve(req);
+        var identity = resolver(false, true).resolve(req);
 
         assertThat(identity.type())
                 .as("a blank tenant must not collapse all callers into one bucket")

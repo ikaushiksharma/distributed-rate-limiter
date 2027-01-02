@@ -36,6 +36,17 @@ public class PolicyProperties {
     @Valid
     private Map<String, Rule> tenantOverrides = new LinkedHashMap<>();
 
+    /** Known API keys: the SHA-256 of the key, in lower-case hex, to the tenant it belongs to. */
+    private Map<String, String> apiKeys = new LinkedHashMap<>();
+
+    public Map<String, String> getApiKeys() {
+        return apiKeys;
+    }
+
+    public void setApiKeys(Map<String, String> apiKeys) {
+        this.apiKeys = apiKeys;
+    }
+
     public Rule getDefaultRule() {
         return defaultRule;
     }
